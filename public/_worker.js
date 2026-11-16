@@ -546,6 +546,18 @@ async function handleSnapshotApi(env, ctx, request, path, url, corsOrigin) {
     })
   }
 
+  const graph = path.match(/^\/api\/companies\/([^/]+)\/graph$/)
+  if (graph) {
+    const id = decodeURIComponent(graph[1])
+    const text = await snapshotObject(env, `companies/${encodeURIComponent(id)}`)
+    if (!text) return respond({ error: 'Company not found' }, 404)
+    try {
+      return respond(snapshotCompanyGraph(JSON.parse(text)))
+    } catch {
+      return respond({ nodes: [], links: [] })
+    }
+  }
+
   const detail = path.match(/^\/api\/(companies|brands|persons)\/([^/]+)$/)
   if (detail) {
     const id = decodeURIComponent(detail[2])
@@ -553,6 +565,43 @@ async function handleSnapshotApi(env, ctx, request, path, url, corsOrigin) {
     if (text) return respond(text)
   }
   return respond({ error: 'Not found' }, 404)
+}
+
+// Each connection list on a saved company answer, as [node type, link type,
+// whether the link points from the neighbour to the company].
+const GRAPH_CONNECTIONS = {
+  owns: ['Company', 'SUBSIDIARY_OF', true],
+  owned_by: ['Company', 'SUBSIDIARY_OF', false],
+  invested_in_by: ['Company', 'INVESTED_IN', true],
+  invests_in: ['Company', 'INVESTED_IN', false],
+  suppliers: ['Company', 'SUPPLIES', true],
+  customers: ['Company', 'SUPPLIES', false],
+  brands: ['Brand', 'OWNED_BY', true],
+  people: ['Person', 'ASSOCIATED_WITH', true],
+}
+
+// The live API answered /graph with a traversal of the database. The snapshot
+// has no graph answers saved, but a company's saved answer already lists its
+// direct neighbours, which is the whole of a depth-1 graph. Deeper requests get
+// the same depth-1 answer.
+function snapshotCompanyGraph(company) {
+  const centerId = company?.id || company?.lei || company?.wikidata_id
+  if (!centerId) return { nodes: [], links: [] }
+
+  const nodes = new Map([[centerId, { id: centerId, name: company.name || '', type: 'Company' }]])
+  const links = new Map()
+  for (const [key, [type, linkType, inbound]] of Object.entries(GRAPH_CONNECTIONS)) {
+    for (const item of company.connections?.[key] || []) {
+      const id = item?.id || item?.lei || item?.wikidata_id
+      if (!id || id === centerId) continue
+      if (!nodes.has(id)) nodes.set(id, { id, name: item.name || '', type })
+      const link = inbound
+        ? { source: id, target: centerId, type: linkType }
+        : { source: centerId, target: id, type: linkType }
+      links.set(`${link.source}|${link.target}|${link.type}`, link)
+    }
+  }
+  return { nodes: [...nodes.values()], links: [...links.values()] }
 }
 
 // OFAC comprehensively sanctioned countries — reviewed quarterly
